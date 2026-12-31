@@ -65,18 +65,31 @@ def generate_script_json(topic: str) -> dict:
 
 
 def synthesize_voice_and_subs(narration: str, audio_path: Path, srt_path: Path) -> None:
-    voice = os.environ.get("TTS_VOICE", "en-US-AndrewMultilingualNeural")
-    subprocess.run(
-        [
-            "edge-tts",
-            "--voice", voice,
-            "--rate", "+6%",
-            "--text", narration,
-            "--write-media", str(audio_path),
-            "--write-subtitles", str(srt_path),
-        ],
-        check=True,
-    )
+    primary_voice = os.environ.get("TTS_VOICE", "en-US-AndrewMultilingualNeural").strip()
+    voices = list(dict.fromkeys(v for v in [primary_voice, "en-US-GuyNeural", "en-US-AriaNeural"] if v))
+
+    last_err = None
+    for voice in voices:
+        for attempt in range(1, 4):
+            try:
+                subprocess.run(
+                    [
+                        "edge-tts",
+                        "--voice", voice,
+                        "--rate", "+6%",
+                        "--text", narration,
+                        "--write-media", str(audio_path),
+                        "--write-subtitles", str(srt_path),
+                    ],
+                    check=True,
+                )
+                return
+            except subprocess.CalledProcessError as exc:
+                last_err = exc
+                print(f"edge-tts failed (voice={voice}, attempt={attempt}), retrying...")
+                time.sleep(2 * attempt)
+
+    raise RuntimeError(f"edge-tts failed across voices {voices}: {last_err}")
 
 
 def render_vertical_video(topic: str, audio_path: Path, srt_path: Path, out_path: Path) -> None:
