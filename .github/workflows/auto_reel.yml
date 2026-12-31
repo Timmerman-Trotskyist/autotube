@@ -1,4 +1,4 @@
-name: Auto Trend Reel (Instagram)
+name: Auto Trend Reel (Buffer -> Instagram)
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-post:
+  build-and-queue:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -34,7 +34,7 @@ jobs:
           TTS_VOICE: ${{ vars.TTS_VOICE || 'en-US-AndrewMultilingualNeural' }}
         run: python scripts/pipeline.py render
 
-      - name: Upload MP4 to public GitHub Release for Meta to fetch
+      - name: Upload MP4 to public GitHub Release (optional URL source)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -42,12 +42,13 @@ jobs:
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Latest Reel Asset" --notes "Automated asset host"
           gh release upload "$TAG" out/short.mp4 --clobber
 
-      - name: Publish Reel to Instagram
+      - name: Queue Reel on Buffer
         env:
-          IG_USER_ID: ${{ secrets.IG_USER_ID }}
-          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-          IG_VIDEO_URL: "https://github.com/${{ github.repository }}/releases/download/latest-reel/short.mp4"
-          IG_IS_AI_GENERATED: "true"
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_CHANNEL_ID: ${{ secrets.BUFFER_CHANNEL_ID }}
+          BUFFER_SCHEDULING_TYPE: ${{ vars.BUFFER_SCHEDULING_TYPE || 'automatic' }}
+          BUFFER_MODE: ${{ vars.BUFFER_MODE || 'addToQueue' }}
+          REEL_VIDEO_URL: "https://github.com/${{ github.repository }}/releases/download/latest-reel/short.mp4"
         run: python scripts/pipeline.py publish
 
       - name: Commit updated used_topics.json
