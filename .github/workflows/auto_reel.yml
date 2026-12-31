@@ -1,4 +1,4 @@
-name: Auto Trend Short
+name: Auto Trend Reel (Instagram)
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-upload:
+  build-and-post:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -27,26 +27,28 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Run trend-to-video pipeline
+      - name: Generate trend script, voiceover, and 9:16 MP4
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
           TTS_VOICE: ${{ vars.TTS_VOICE || 'en-US-AndrewMultilingualNeural' }}
-          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: python scripts/pipeline.py render
+
+      - name: Upload MP4 to public GitHub Release for Meta to fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest-reel"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Latest Reel Asset" --notes "Automated asset host"
+          gh release upload "$TAG" out/short.mp4 --clobber
+
+      - name: Publish Reel to Instagram
+        env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-          IG_VIDEO_URL: ${{ secrets.IG_VIDEO_URL }}
-        run: python scripts/pipeline.py
-
-      - name: Upload MP4 artifact (for optional draft/manual reuse)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: generated-short
-          path: out/short.mp4
-          if-no-files-found: ignore
+          IG_VIDEO_URL: "https://github.com/${{ github.repository }}/releases/download/latest-reel/short.mp4"
+          IG_IS_AI_GENERATED: "true"
+        run: python scripts/pipeline.py publish
 
       - name: Commit updated used_topics.json
         run: |
