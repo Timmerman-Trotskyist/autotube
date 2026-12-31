@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import feedparser
@@ -14,6 +15,7 @@ USED_PATH = ROOT / "data" / "used_topics.json"
 META_PATH = OUT_DIR / "meta.json"
 TRENDS_RSS = "https://trends.google.com/trending/rss?geo=US"
 BUFFER_GRAPHQL = "https://api.buffer.com"
+BUFFER_UPLOAD_URL = "https://uploads.buffer.com/uploads/url"
 
 
 def load_used_topics() -> list[str]:
@@ -122,6 +124,64 @@ def buffer_graphql(api_key: str, query: str, variables: dict | None = None) -> d
     return data["data"]
 
 
+def get_organization_id(api_key: str) -> str:
+    env_org = os.environ.get("BUFFER_ORG_ID", "").strip()
+    if env_org:
+        return env_org
+    data = buffer_graphql(api_key, "{ account { organizations { id } } }")
+    orgs = data.get("account", {}).get("organizations", [])
+    if not orgs:
+        raise RuntimeError("No Buffer organizations found for this API key.")
+    return orgs[0]["id"]
+
+
+def upload_video_from_url_to_buffer(
+    api_key: str, org_id: str, video_url: str, filename: str = "short.mp4"
+) -> str:
+    resp = requests.post(
+        BUFFER_UPLOAD_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Prefer": "wait=30",
+        },
+        json={
+            "organizationId": org_id,
+            "url": video_url,
+            "metadata": {"name": filename},
+        },
+        timeout=90,
+    )
+    resp.raise_for_status()
+    asset = resp.json()
+    asset_id = asset["id"]
+    print(f"Uploaded Buffer asset: {asset_id} (status={asset.get('status')})")
+
+    if asset.get("status") != "ready":
+        query = """
+        query GetAssets($input: AssetsInput!) {
+          assets(input: $input) {
+            edges { node { id status } }
+          }
+        }
+        """
+        for _ in range(12):
+            time.sleep(5)
+            data = buffer_graphql(
+                api_key, query, {"input": {"organizationId": org_id, "ids": [asset_id]}}
+            )
+            edges = data.get("assets", {}).get("edges", [])
+            if edges:
+                status = edges[0]["node"].get("status")
+                print(f"Asset {asset_id} status: {status}")
+                if status == "ready":
+                    break
+                if status == "failed":
+                    raise RuntimeError(f"Buffer asset processing failed: {asset_id}")
+
+    return asset_id
+
+
 def step_render() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     used = load_used_topics()
@@ -143,14 +203,11 @@ def step_publish() -> None:
     scheduling_type = os.environ.get("BUFFER_SCHEDULING_TYPE", "automatic").strip()
     mode = os.environ.get("BUFFER_MODE", "addToQueue").strip()
 
-    # Buffer requires media to be uploaded/hosted as a Buffer asset first (via Buffer CLI,
-    # MCP server, or upload endpoint) to obtain its asset ID; pass BUFFER_ASSET_ID once wired.
     asset_id = os.environ.get("BUFFER_ASSET_ID", "").strip()
     if not asset_id:
-        raise RuntimeError(
-            "Set BUFFER_ASSET_ID to the Buffer video asset ID returned after uploading out/short.mp4 "
-            "(see developers.buffer.com/guides/hosting-media.html)."
-        )
+        video_url = os.environ["REEL_VIDEO_URL"].strip()
+        org_id = get_organization_id(api_key)
+        asset_id = upload_video_from_url_to_buffer(api_key, org_id, video_url, "short.mp4")
 
     mutation = """
     mutation CreateReelPost($input: CreatePostInput!) {
