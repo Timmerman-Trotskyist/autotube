@@ -3,7 +3,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import feedparser
@@ -14,7 +13,7 @@ OUT_DIR = ROOT / "out"
 USED_PATH = ROOT / "data" / "used_topics.json"
 META_PATH = OUT_DIR / "meta.json"
 TRENDS_RSS = "https://trends.google.com/trending/rss?geo=US"
-GRAPH_HOST = "https://graph.instagram.com/v26.0"
+BUFFER_GRAPHQL = "https://api.buffer.com"
 
 
 def load_used_topics() -> list[str]:
@@ -103,6 +102,26 @@ def render_vertical_video(topic: str, audio_path: Path, srt_path: Path, out_path
     )
 
 
+def buffer_graphql(api_key: str, query: str, variables: dict | None = None) -> dict:
+    payload = {"query": query}
+    if variables is not None:
+        payload["variables"] = variables
+    resp = requests.post(
+        BUFFER_GRAPHQL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=60,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("errors"):
+        raise RuntimeError(f"Buffer GraphQL errors: {data['errors']}")
+    return data["data"]
+
+
 def step_render() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     used = load_used_topics()
@@ -119,53 +138,57 @@ def step_render() -> None:
 
 def step_publish() -> None:
     meta = json.loads(META_PATH.read_text(encoding="utf-8"))
-    user_id = os.environ["IG_USER_ID"].strip()
-    token = os.environ["IG_ACCESS_TOKEN"].strip()
-    video_url = os.environ["IG_VIDEO_URL"].strip()
-    is_ai = os.environ.get("IG_IS_AI_GENERATED", "true").lower() == "true"
+    api_key = os.environ["BUFFER_API_KEY"].strip()
+    channel_id = os.environ["BUFFER_CHANNEL_ID"].strip()
+    scheduling_type = os.environ.get("BUFFER_SCHEDULING_TYPE", "automatic").strip()
+    mode = os.environ.get("BUFFER_MODE", "addToQueue").strip()
 
-    # 1. Create Reel container
-    create = requests.post(
-        f"{GRAPH_HOST}/{user_id}/media",
-        data={
-            "media_type": "REELS",
-            "video_url": video_url,
-            "caption": meta["caption"][:2200],
-            "share_to_feed": "true",
-            "is_ai_generated": str(is_ai).lower(),
-            "access_token": token,
-        },
-        timeout=60,
-    )
-    create.raise_for_status()
-    creation_id = create.json()["id"]
-    print(f"Created IG container: {creation_id}")
+    # Buffer requires media to be uploaded/hosted as a Buffer asset first (via Buffer CLI,
+    # MCP server, or upload endpoint) to obtain its asset ID; pass BUFFER_ASSET_ID once wired.
+    asset_id = os.environ.get("BUFFER_ASSET_ID", "").strip()
+    if not asset_id:
+        raise RuntimeError(
+            "Set BUFFER_ASSET_ID to the Buffer video asset ID returned after uploading out/short.mp4 "
+            "(see developers.buffer.com/guides/hosting-media.html)."
+        )
 
-    # 2. Poll container status until Meta finishes downloading & processing
-    for _ in range(15):
-        time.sleep(20)
-        status = requests.get(
-            f"{GRAPH_HOST}/{creation_id}",
-            params={"fields": "status_code", "access_token": token},
-            timeout=30,
-        ).json()
-        state = status.get("status_code")
-        print(f"Container status: {state}")
-        if state == "FINISHED":
-            break
-        if state in ("ERROR", "EXPIRED"):
-            raise RuntimeError(f"Instagram container failed: {status}")
-    else:
-        raise RuntimeError("Timed out waiting for Instagram container to finish.")
-
-    # 3. Publish Reel
-    pub = requests.post(
-        f"{GRAPH_HOST}/{user_id}/media_publish",
-        data={"creation_id": creation_id, "access_token": token},
-        timeout=60,
-    )
-    pub.raise_for_status()
-    print(f"Published Instagram Reel ID: {pub.json().get('id')}")
+    mutation = """
+    mutation CreateReelPost($input: CreatePostInput!) {
+      createPost(input: $input) {
+        ... on PostActionSuccess {
+          post {
+            id
+            dueAt
+            status
+          }
+        }
+        ... on MutationError {
+          message
+        }
+      }
+    }
+    """
+    variables = {
+        "input": {
+            "text": meta["caption"][:2200],
+            "channelId": channel_id,
+            "schedulingType": scheduling_type,
+            "mode": mode,
+            "assets": [
+                {
+                    "video": {
+                        "id": asset_id,
+                        "metadata": {"thumbnailOffset": 2000},
+                    }
+                }
+            ],
+        }
+    }
+    data = buffer_graphql(api_key, mutation, variables)
+    result = data["createPost"]
+    if "message" in result:
+        raise RuntimeError(f"Buffer createPost failed: {result['message']}")
+    print(f"Queued Buffer post: {result['post']}")
 
     used = load_used_topics()
     used.append(meta["topic"])
