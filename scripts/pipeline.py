@@ -152,7 +152,10 @@ def upload_video_from_url_to_buffer(
         },
         timeout=90,
     )
-    resp.raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(
+            f"Buffer upload failed ({resp.status_code}) for url={video_url}: {resp.text[:500]}"
+        )
     asset = resp.json()
     asset_id = asset["id"]
     print(f"Uploaded Buffer asset: {asset_id} (status={asset.get('status')})")
